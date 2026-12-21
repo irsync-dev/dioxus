@@ -19,10 +19,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macos-26's arm64 runners did not pick the job up three times in a
-          # row (2026-12-21); macos-15 is arm64 too.
+          # Neither macos-26 nor macos-15 picked the arm64 job up on
+          # 2026-12-21; macos-latest is arm64 too.
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-latest
           - target: x86_64-apple-darwin
             runner: macos-26-intel
     runs-on: ${{ matrix.runner }}
