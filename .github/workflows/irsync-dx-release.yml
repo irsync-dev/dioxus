@@ -1,0 +1,98 @@
+# irsync's build of dx for macOS (irsync-dev/dioxus#1). Upstream's macOS
+# release links Homebrew's OpenSSL and does not start without it; this one
+# has OpenSSL compiled in (packages/cli/Cargo.toml). A push to an irsync-*
+# branch builds and checks both Macs; a v*-irsync.* tag also publishes the
+# archives, attested, as a release that irsync's tools/dev-setup.py pins.
+name: irsync dx release
+
+on:
+  push:
+    branches: ["irsync-*"]
+    tags: ["v*-irsync.*"]
+
+permissions: {}
+
+jobs:
+  build:
+    name: dx for ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-26
+          - target: x86_64-apple-darwin
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain upstream's publish.yml builds its release with.
+      - name: Build dx
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.88.0 --profile minimal --target "$TARGET"
+          cargo +1.88.0 build --release --locked --target "$TARGET" \
+            --manifest-path packages/cli/Cargo.toml --bin dx
+      # No library outside the system's: in particular no Homebrew OpenSSL.
+      - name: Check what dx links and its version
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          dx="target/$TARGET/release/dx"
+          otool -L "$dx"
+          if otool -L "$dx" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/)'; then
+            echo "dx links a library outside /usr/lib and /System" >&2
+            exit 1
+          fi
+          "$dx" --version | tee /dev/stderr | grep -q '^dioxus 0\.7\.12 '
+      # Packed as upstream packs it: dx at the top of dx-TARGET.tar.gz.
+      - name: Pack
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          tar -czf "out/dx-$TARGET.tar.gz" -C "target/$TARGET/release" dx
+          (cd out && shasum -a 256 "dx-$TARGET.tar.gz" > "dx-$TARGET.tar.gz.sha256")
+          cat out/*.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dx-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*.tar.gz
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cat out/*.sha256
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "dx $TAG for macOS, without Homebrew's OpenSSL" \
+            --notes "dx 0.7.12 for macOS with OpenSSL compiled in, so it runs without Homebrew (irsync-dev/dioxus#1). Built from $GITHUB_SHA by this repository's irsync-dx-release workflow; each archive has a build provenance attestation: gh attestation verify dx-TARGET.tar.gz --repo $GITHUB_REPOSITORY"
