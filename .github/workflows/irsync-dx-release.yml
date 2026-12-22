@@ -19,12 +19,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Neither macos-26 nor macos-15 picked the arm64 job up on
-          # 2026-12-21; macos-latest is arm64 too.
+          # Both are built on Intel: GitHub's free arm64 Macs did not pick
+          # the job up on 2026-12-21 and 22, on macos-26, -15 or -latest.
+          # The arm64 dx cannot run there, so it is only checked, not run;
+          # try it on an arm64 Mac before pinning it.
           - target: aarch64-apple-darwin
-            runner: macos-latest
-          - target: x86_64-apple-darwin
+            arch: arm64
             runner: macos-26-intel
+            runs: false
+          - target: x86_64-apple-darwin
+            arch: x86_64
+            runner: macos-26-intel
+            runs: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -43,18 +49,24 @@ jobs:
           cargo +1.88.0 build --release --locked --target "$TARGET" \
             --manifest-path packages/cli/Cargo.toml --bin dx
       # No library outside the system's: in particular no Homebrew OpenSSL.
-      - name: Check what dx links and its version
+      - name: Check what dx is and links, and its version
         env:
           TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          RUNS: ${{ matrix.runs }}
         run: |
           set -euo pipefail
           dx="target/$TARGET/release/dx"
+          lipo -archs "$dx"
+          test "$(lipo -archs "$dx")" = "$ARCH"
           otool -L "$dx"
           if otool -L "$dx" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/)'; then
             echo "dx links a library outside /usr/lib and /System" >&2
             exit 1
           fi
-          "$dx" --version | tee /dev/stderr | grep -q '^dioxus 0\.7\.12 '
+          if [ "$RUNS" = true ]; then
+            "$dx" --version | tee /dev/stderr | grep -q '^dioxus 0\.7\.12 '
+          fi
       # Packed as upstream packs it: dx at the top of dx-TARGET.tar.gz.
       - name: Pack
         env:
